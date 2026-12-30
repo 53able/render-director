@@ -104,6 +104,28 @@ await check('a 500 from an unexpected exception logs http.request at error with 
   assert.ok(!all.includes(web.agentToken), 'agentToken in the log'); assert.ok(!all.includes('version=v001'), 'raw query in the log');
 });
 
+await check('#66 elapsed of a job is measured on the clock of the Director', async () => {
+  let now = 1_000_000; const dir = path.join(tmp, 'clock'); fs.mkdirSync(dir);
+  const pair = 'pair-token-of-the-clock-test'; const before = process.env.RENDER_DIRECTOR_PAIR_TOKEN;
+  process.env.RENDER_DIRECTOR_PAIR_TOKEN = pair;
+  const d = createDirector({ runs: dir, project: null, renderer, starter, clock: () => now });
+  const app = createHttp({ director: d, root: ROOT, publicDir: path.join(ROOT, 'dist'), vorkVersion: 'fake 1.0', model: 'none', port: 0 });
+  if (before === undefined) delete process.env.RENDER_DIRECTOR_PAIR_TOKEN; else process.env.RENDER_DIRECTOR_PAIR_TOKEN = before;
+  try {
+    await new Promise<void>((ok) => app.server.listen(0, '127.0.0.1', ok));
+    app.port = (app.server.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${app.port}`;
+    const paired = await fetch(`${base}/api/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: pair }) });
+    const cookie = paired.headers.get('set-cookie')!.split(';')[0];
+    const job = d.newJob('render', 'v001'); now += 1234;
+    const r = await fetch(`${base}/api/jobs/${job.id}`, { headers: { cookie } });
+    assert.equal(r.status, 200); assert.equal((await r.json() as { elapsed: number }).elapsed, 1234);
+  } finally {
+    app.server.closeAllConnections();
+    await new Promise((r) => app.server.close(r));
+  }
+});
+
 await check('#62 the version after v999 is served by /runs/ and accepted by every MCP tool that takes a version', async () => {
   // A project whose history already holds v001..v999, so the next proposal is numbered v1000.
   const project = path.join(tmp, 'project'); const vork = path.join(project, '.vork');

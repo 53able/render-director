@@ -65,7 +65,7 @@ export interface DirectorOptions {
   starter: Scene;
   /** Standalone mode only; without it /api/propose fails its job. */
   proposer?: Proposer;
-  /** Milliseconds since the epoch; tests pass their own to expire jobs and tickets. */
+  /** Milliseconds since the epoch, for every time Director records or compares; tests pass their own. */
   clock?: () => number;
 }
 
@@ -91,6 +91,7 @@ function auditLogFields(event: string, data: Record<string, unknown>): Record<st
 export function createDirector({ runs: RUNS, project: PROJECT, renderer, starter, proposer, clock = Date.now }: DirectorOptions) {
   const MODE: 'ade' | 'standalone' = PROJECT ? 'ade' : 'standalone';
   const L = log('director');
+  const nowIso = () => new Date(clock()).toISOString();
 
   // project config
   const CONFIG_FILE = path.join(RUNS, 'config.json');
@@ -107,7 +108,7 @@ export function createDirector({ runs: RUNS, project: PROJECT, renderer, starter
   const state: DirectorState = normalizeState(fs.existsSync(STATE_FILE) ? JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) : {});
   const save = () => { fs.writeFileSync(STATE_FILE + '.tmp', JSON.stringify(state, null, 2)); fs.renameSync(STATE_FILE + '.tmp', STATE_FILE); };
   const audit = (event: string, data: Record<string, unknown> = {}) => {
-    state.audit.push({ t: new Date().toISOString(), event, ...data }); save();
+    state.audit.push({ t: nowIso(), event, ...data }); save();
     L.info('audit', 'Audit event recorded', auditLogFields(event, data));
   };
   const getV = (id: string | null | undefined): Version | undefined => state.versions.find((v) => v.id === id);
@@ -123,7 +124,7 @@ export function createDirector({ runs: RUNS, project: PROJECT, renderer, starter
   // Events the agent can read with wait_for_feedback. Waiters are resolved when a new event arrives.
   const waiters = new Set<() => void>();
   const pushEvent = (ev: AgentEventBody) => {
-    state.events.push({ seq: state.events.length + 1, t: new Date().toISOString(), ...ev }); save();
+    state.events.push({ seq: state.events.length + 1, t: nowIso(), ...ev }); save();
     for (const w of waiters) w();
   };
 
@@ -133,7 +134,7 @@ export function createDirector({ runs: RUNS, project: PROJECT, renderer, starter
     const id = nextVersionId(state);
     fs.mkdirSync(vdir(id), { recursive: true });
     fs.writeFileSync(path.join(vdir(id), 'scene.json'), JSON.stringify(scene, null, 2));
-    const v: Version = { id, parent, origin, instruction, proposal, status, created: new Date().toISOString(), renders: {} };
+    const v: Version = { id, parent, origin, instruction, proposal, status, created: nowIso(), renders: {} };
     state.versions.push(v);
     if (status === 'accepted') state.head = id;
     save();
@@ -157,9 +158,11 @@ export function createDirector({ runs: RUNS, project: PROJECT, renderer, starter
     if (listed) jobs.set(job.id, job);
     return job;
   };
+  /** Milliseconds since the job started, on the clock that set job.started (#66). */
+  const elapsed = (job: Job) => clock() - job.started;
   const step = (job: Job, label: string, status: JobStep['status'] = 'running', detail: string | null | undefined = null) => {
     const prev = job.steps.at(-1); if (prev && prev.status === 'running') prev.status = 'done';
-    job.steps.push({ label, status, detail, t: clock() - job.started });
+    job.steps.push({ label, status, detail, t: elapsed(job) });
   };
   /**
    * Runs a job's body with the job's keys on every event it logs (#81): jobId, kind and versionId, plus the reqId of
@@ -179,7 +182,7 @@ export function createDirector({ runs: RUNS, project: PROJECT, renderer, starter
       for (const [rid, aj] of adoptionJobs) if (aj === job) adoptionJobs.delete(rid); // the request is pending again
     } else job.status = outcome.status;
     // The keys come from the job: cancelJob runs in the cancel request's context, not the job's.
-    const end = { jobId: job.id, kind: job.kind, versionId: job.versionId, status: outcome.status, ms: clock() - job.started };
+    const end = { jobId: job.id, kind: job.kind, versionId: job.versionId, status: outcome.status, ms: elapsed(job) };
     if (outcome.status !== 'failed') { L.info('job.end', 'Job ended', end); return; }
     const { err, render, refusal } = outcome;
     // The built-in proposer's errors can quote the instruction (docs/logging.md section 6).
@@ -364,7 +367,7 @@ export function createDirector({ runs: RUNS, project: PROJECT, renderer, starter
     if (state.adoptionRequests.filter((a) => a.status === 'pending' && liveV(a.version)).length >= MAX_PENDING_ADOPTIONS)
       throw new Refusal('too_many', `${MAX_PENDING_ADOPTIONS} adoption requests are already pending; wait for the human to decide`);
     const reqId = nextRequestId(state);
-    state.adoptionRequests.push({ id: reqId, version: v.id, slug, reason: b.reason ?? '', status: 'pending', t: new Date().toISOString() });
+    state.adoptionRequests.push({ id: reqId, version: v.id, slug, reason: b.reason ?? '', status: 'pending', t: nowIso() });
     audit('adoption_requested', { request: reqId, version: v.id, slug });
     return reqId;
   }
@@ -461,7 +464,7 @@ export function createDirector({ runs: RUNS, project: PROJECT, renderer, starter
         const manifest = {
           slug: t.slug, asset: targets.assetRel, sha256: pngSha, version: v.id, sceneHash: t.hash, vork: renderer.version, profile: PROFILES.final,
           resolution: [v.renders.final!.width, v.renders.final!.height], reason: ar.reason, interpretation: v.proposal?.interpretation ?? v.instruction,
-          adoptedAt: new Date().toISOString(), approvedVia: 'Render Director UI', scene: JSON.parse(t.sceneText),
+          adoptedAt: nowIso(), approvedVia: 'Render Director UI', scene: JSON.parse(t.sceneText),
         };
         // Both new files are written before either replaces anything, so a failed write leaves the project as it was.
         replaceFiles([[targets.asset, png], [targets.manifest, JSON.stringify(manifest, null, 2)]]);
@@ -689,7 +692,7 @@ export function createDirector({ runs: RUNS, project: PROJECT, renderer, starter
 
   return {
     mode: MODE, project: PROJECT, runs: RUNS, renderer, state, readConfig, save, audit, getV, liveV, vdir, renderFile, sceneOf, hashScene, waiters, pushEvent, addVersion,
-    jobs, tickets, newJob, step, endJob, failJob, renderLocks, renderVersion, validateScene, createProposal,
+    jobs, tickets, newJob, elapsed, step, endJob, failJob, renderLocks, renderVersion, validateScene, createProposal,
     adoptionJobs, requestAdoption, planAdoption, existingOfPlan, rejectAdoption, startAdoption, agentPropose, checkCanPropose, startPropose,
     cancelJob, agentRender, startRender, planFinal, feedback, decide, checkout, directEdit, rendersQueued, recordPagePreview, waitForEvents, takeEvents,
   };

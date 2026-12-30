@@ -84,7 +84,7 @@ export function createHttp({ director, root: ROOT, publicDir: PUBLIC, vorkVersio
   const { state, readConfig, audit, getV, sceneOf, hashScene, jobs, adoptionJobs, mode: MODE, project: PROJECT, runs: RUNS } = director;
   let PORT = port;
   const L = log('http');
-  const publicJob = (j: Job) => ({ id: j.id, kind: j.kind, versionId: j.versionId, status: j.status, steps: j.steps, elapsed: Date.now() - j.started, result: j.result, error: j.error });
+  const publicJob = (j: Job) => ({ id: j.id, kind: j.kind, versionId: j.versionId, status: j.status, steps: j.steps, elapsed: director.elapsed(j), result: j.result, error: j.error });
 
   // ---------- http ----------
   // Human sessions: a one-time pairing token travels only server → OS browser opener → page fragment.

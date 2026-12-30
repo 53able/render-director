@@ -8,7 +8,7 @@ import { createDirector, Refusal } from '../src/director.mts';
 import type { Proposer } from '../src/director.mts';
 import type { Renderer, RenderOutcome } from '../src/vork.mts';
 import type { Scene, Version } from '../src/policy.mts';
-import { sha256 } from '../src/policy.mts';
+import { reportFromAudit, sha256 } from '../src/policy.mts';
 import { setupLogging, shutdownLogging, withJob, withRequest } from '../src/log.mts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -189,6 +189,22 @@ await check('#32 finished jobs are dropped after 10 minutes, running ones are ke
   assert.equal(d.jobs.has(done.id), false); assert.ok(d.jobs.has(running.id), 'a running job is kept');
   assert.ok(d.tickets.has(ticket)); d.planFinal('v001'); assert.equal(d.tickets.has(ticket), false, 'an expired ticket is removed when a ticket is issued');
   release(); await waitJob(running);
+});
+
+await check('#66 every time Director records comes from the injected clock', async () => {
+  let now = Date.parse('2020-01-02T03:00:00.000Z'); const { d, project } = setup({ ade: true, clock: () => now });
+  assert.equal(d.getV('v001')!.created, '2020-01-02T03:00:00.000Z');
+  assert.equal(d.state.audit[0].t, '2020-01-02T03:00:00.000Z');
+  now += 60_000; const { v } = await agentProposal(d, [0.1, 0.2, 0.3]);
+  assert.equal(v.created, '2020-01-02T03:01:00.000Z');
+  now += 60_000; const requestId = d.requestAdoption({ version: v.id, slug: 'hero' });
+  assert.equal(d.state.adoptionRequests[0].t, '2020-01-02T03:02:00.000Z');
+  now += 10.5 * 60_000; const job = await waitJob(d.startAdoption(d.planAdoption({ requestId }).ticket));
+  assert.equal(job.status, 'done', job.error ?? '');
+  const manifest = JSON.parse(fs.readFileSync(path.join(project!, (job.result as { manifest: string }).manifest), 'utf8'));
+  assert.equal(manifest.adoptedAt, '2020-01-02T03:12:30.000Z');
+  assert.equal(d.state.events.find((e) => e.type === 'adopted')!.t, '2020-01-02T03:12:30.000Z');
+  assert.equal(reportFromAudit(d.state.audit).minutesFirstProposalToAdoption, 11.5);
 });
 
 await check('validation: a policy blocker renders nothing; a renderer failure is "invalid"; the throwaway folder is removed', async () => {

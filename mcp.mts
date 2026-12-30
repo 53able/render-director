@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RenderSummary } from './src/contract.mts';
-import { resolveInside } from './src/policy.mts';
+import { VERSION_ID, resolveInside } from './src/policy.mts';
 import { distProblem } from './src/build-id.mts';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -170,7 +170,7 @@ server.registerTool('vork_help', {
 server.registerTool('get_scene', {
   annotations: { readOnlyHint: true },
   description: 'Return the vork scene JSON of a version (default: HEAD). Start every change from this.',
-  inputSchema: { version: z.string().regex(/^v\d{3}$/).optional() },
+  inputSchema: { version: z.string().regex(VERSION_ID).optional() },
 }, async ({ version }) => {
   const r = await call('GET', `/api/agent/scene${version ? `?version=${version}` : ''}`);
   return r.ok ? { content: [text(r.json)] } : fail(r.json.error || `HTTP ${r.status}`);
@@ -190,7 +190,7 @@ server.registerTool('propose_scene', {
     interpretation: z.string().min(1).max(4000).describe('One sentence: what you are trying to achieve'),
     claimed_changes: z.array(z.object({ node: z.string().max(200), what: z.string().max(1000), why: z.string().max(1000) })).max(50),
     assumptions: z.array(z.string().max(1000)).max(20).optional(),
-    base: z.string().regex(/^v\d{3}$/).optional().describe('Version this builds on (default HEAD)'),
+    base: z.string().regex(VERSION_ID).optional().describe('Version this builds on (default HEAD)'),
     responds_to: z.number().int().optional().describe('seq of the feedback event this proposal answers'),
   },
 }, async ({ scene_file, ...args }) => {
@@ -210,7 +210,7 @@ server.registerTool('propose_scene', {
 server.registerTool('get_render', {
   annotations: { readOnlyHint: true },
   description: 'Return the rendered image of a version (default HEAD) plus vork exposure measurements and object ids. previs/draft are rendered on demand; final exists only after a human approved it.',
-  inputSchema: { version: z.string().regex(/^v\d{3}$/).optional(), profile: z.enum(['previs', 'draft', 'final']).optional() },
+  inputSchema: { version: z.string().regex(VERSION_ID).optional(), profile: z.enum(['previs', 'draft', 'final']).optional() },
 }, async ({ version, profile }) => {
   const q = new URLSearchParams(); if (version) q.set('version', version); if (profile) q.set('profile', profile);
   const r = await call('GET', `/api/agent/render?${q}`);
@@ -234,7 +234,7 @@ server.registerTool('wait_for_feedback', {
 server.registerTool('request_adoption', {
   annotations: { readOnlyHint: false, destructiveHint: false },
   description: 'Ask the human to adopt a version into the project as <assetDir>/<slug>.png (default public/vork/). This only queues a request; the human approves or rejects it in Director. Learn the result with wait_for_feedback (event "adopted" carries the asset path to use in code). A second request for the same version and slug while one is pending is refused with the pending request id; at most 20 requests can be pending. If the human discards the version, its pending requests are rejected (adoption_rejected with comment "version discarded").',
-  inputSchema: { version: z.string().regex(/^v\d{3}$/), slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/), reason: z.string().min(1).max(4000).describe('Why this candidate fits the page') },
+  inputSchema: { version: z.string().regex(VERSION_ID), slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/), reason: z.string().min(1).max(4000).describe('Why this candidate fits the page') },
 }, async (args) => {
   const r = await call('POST', '/api/agent/adoption-request', args);
   return r.ok ? { content: [text({ ...r.json, review_url: r.url })] } : fail(r.json.error || `HTTP ${r.status}`);

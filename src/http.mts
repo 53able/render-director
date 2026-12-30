@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { LIMITS, PROFILES, isProfile, isPlainObject, sha256, diffScenes } from './policy.mts';
+import { LIMITS, PROFILES, VERSION_ID_PATTERN, isProfile, isPlainObject, sha256, diffScenes } from './policy.mts';
 import type { Profile, Scene, RenderInfo, Version, PagePreviewOk } from './policy.mts';
 import { Refusal } from './director.mts';
 import type { Director, Job } from './director.mts';
@@ -27,10 +27,14 @@ class PayloadTooLarge extends Error {
 const MAX_BODY = 4e6;
 const REFUSAL_STATUS: Record<Refusal['kind'], number> = { invalid: 400, forbidden: 403, not_found: 404, conflict: 409, unprocessable: 422, too_many: 429, failed: 500 };
 
+// A recorded render file, and every name /runs/ serves at all.
+const RECORDED_FILE = new RegExp(`^/runs/(${VERSION_ID_PATTERN})/(page-)?(previs|draft|final)\\.(png|ids\\.bin)$`);
+const RUNS_FILE = new RegExp(`^/runs/${VERSION_ID_PATTERN}/(previs|draft|final|page-previs|page-draft|page-final)\\.(png|ids\\.bin)$`);
+
 // Hashes a /runs/ file may have: null if Director has no record of it, or a record without a hash (#43). A record
 // from before #26 has no hash for ids.bin; that file is not served until the render is made again.
 export function recordedHashes(getV: (id: string) => Version | undefined, pathname: string): string[] | null {
-  const m = /^\/runs\/(v\d{3})\/(page-)?(previs|draft|final)\.(png|ids\.bin)$/.exec(pathname); const v = m && getV(m[1]);
+  const m = RECORDED_FILE.exec(pathname); const v = m && getV(m[1]);
   if (!m || !v) return null;
   const [, , page, profile, ext] = m as unknown as [string, string, string | undefined, Profile, string];
   if (page) {
@@ -370,7 +374,7 @@ export function createHttp({ director, root: ROOT, publicDir: PUBLIC, vorkVersio
       // Each route serves only its own root: render files from RUNS (session checked above), the app from PUBLIC.
       let root, rel;
       if (url.pathname.startsWith('/runs/')) {
-        if (!/^\/runs\/v\d{3}\/(previs|draft|final|page-previs|page-draft|page-final)\.(png|ids\.bin)$/.test(url.pathname)) return send(res, 404, 'not found', 'text/plain');
+        if (!RUNS_FILE.test(url.pathname)) return send(res, 404, 'not found', 'text/plain');
         root = RUNS; rel = url.pathname.slice(6);
       } else {
         try { rel = decodeURIComponent(url.pathname); } catch { return send(res, 400, 'bad path', 'text/plain'); }

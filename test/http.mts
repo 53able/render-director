@@ -1,5 +1,6 @@
-// Tests of src/http.mts that need no vork: the route http.request logs, unparsable request targets, and the level and
-// fields of http.request. The server runs in this process with a Director whose Renderer is never called.
+// Tests of src/http.mts that need no vork: the route http.request logs, unparsable request targets, the level and
+// fields of http.request, and version ids from v1000 on over /runs/ and mcp.mts. The servers run in this process with
+// a Director whose Renderer never starts vork.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -7,6 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createDirector } from '../src/director.mts';
 import { createHttp, parseTarget, routeOf } from '../src/http.mts';
 import { setupLogging, shutdownLogging } from '../src/log.mts';
@@ -99,6 +102,61 @@ await check('a 500 from an unexpected exception logs http.request at error with 
   assert.match(e.reqId, /^[0-9a-f]{8}$/);
   const all = JSON.stringify(logged);
   assert.ok(!all.includes(web.agentToken), 'agentToken in the log'); assert.ok(!all.includes('version=v001'), 'raw query in the log');
+});
+
+await check('#62 the version after v999 is served by /runs/ and accepted by every MCP tool that takes a version', async () => {
+  // A project whose history already holds v001..v999, so the next proposal is numbered v1000.
+  const project = path.join(tmp, 'project'); const vork = path.join(project, '.vork');
+  fs.mkdirSync(path.join(vork, 'v999'), { recursive: true });
+  const versions = Array.from({ length: 999 }, (_, i) => ({ id: `v${String(i + 1).padStart(3, '0')}`, parent: null, origin: 'starter', instruction: null, proposal: null, status: 'accepted', created: new Date(0).toISOString(), renders: {} }));
+  fs.writeFileSync(path.join(vork, 'state.json'), JSON.stringify({ versions, head: 'v999' }));
+  fs.writeFileSync(path.join(vork, 'v999', 'scene.json'), JSON.stringify(starter));
+  const drawing: Renderer = {
+    version: 'fake 1.0',
+    render: async ({ dir, profile }) => {
+      const file = path.join(dir, `${profile}.png`); fs.writeFileSync(file, `png of ${profile}`);
+      return { ok: true, file, seconds: 0, width: 1, height: 1, ids: Buffer.alloc(2), objects: [], exposure: { mean: 0, clipped: 0, near_black: 0 }, settings: { integrator: null, samples: 1, denoiser: null }, warnings: [] };
+    },
+  };
+  const pair = 'pair-token-of-the-v1000-test'; const before = process.env.RENDER_DIRECTOR_PAIR_TOKEN;
+  process.env.RENDER_DIRECTOR_PAIR_TOKEN = pair;
+  const app = createHttp({ director: createDirector({ runs: vork, project, renderer: drawing, starter }), root: ROOT, publicDir: path.join(ROOT, 'dist'), vorkVersion: 'fake 1.0', model: 'none', port: 0 });
+  if (before === undefined) delete process.env.RENDER_DIRECTOR_PAIR_TOKEN; else process.env.RENDER_DIRECTOR_PAIR_TOKEN = before;
+  const client = new Client({ name: 'test', version: '0' });
+  try {
+    await new Promise<void>((ok) => app.server.listen(0, '127.0.0.1', ok));
+    app.port = (app.server.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${app.port}`;
+    // mcp.mts uses the Director named in server.json instead of starting one.
+    fs.writeFileSync(path.join(vork, 'server.json'), JSON.stringify({ url: base, agentToken: app.agentToken, project }));
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'mcp.mts'), '--project', project], stderr: 'pipe' }));
+    const tool = async (name: string, args: Record<string, unknown>) => {
+      const r = await client.callTool({ name, arguments: args }) as unknown as { isError?: boolean; content: { type: string; text?: string }[] };
+      assert.ok(!r.isError, `${name}: ${r.content[0]?.text}`);
+      return JSON.parse(r.content[0].text!) as Record<string, any>;
+    };
+    const proposal = { scene: starter, interpretation: 'same scene', claimed_changes: [] };
+    assert.equal((await tool('propose_scene', proposal)).version, 'v1000');
+    assert.equal((await tool('get_scene', { version: 'v1000' })).version, 'v1000');
+    assert.equal((await tool('get_render', { version: 'v1000', profile: 'draft' })).version, 'v1000');
+    assert.equal((await tool('propose_scene', { ...proposal, base: 'v1000' })).version, 'v1001');
+    assert.equal((await tool('request_adoption', { version: 'v1000', slug: 'hero', reason: 'fits' })).status, 'pending_human_approval');
+
+    const paired = await fetch(`${base}/api/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: pair }) });
+    const cookie = paired.headers.get('set-cookie')!.split(';')[0];
+    for (const name of ['v1000/draft.png', 'v1000/draft.ids.bin', 'v1000/previs.png'])
+      assert.equal((await fetch(`${base}/runs/${name}`, { headers: { cookie } })).status, 200, name);
+    fs.writeFileSync(path.join(vork, 'v1000', 'draft.png'), 'not what Director recorded');
+    assert.equal((await fetch(`${base}/runs/v1000/draft.png`, { headers: { cookie } })).status, 404);
+
+    // An id shorter than three digits is still not a version id.
+    const short = await client.callTool({ name: 'get_scene', arguments: { version: 'v99' } }) as unknown as { isError?: boolean };
+    assert.ok(short.isError, 'v99 accepted');
+  } finally {
+    await client.close();
+    app.server.closeAllConnections();
+    await new Promise((r) => app.server.close(r));
+  }
 });
 
 await new Promise((r) => web.server.close(r));

@@ -222,6 +222,10 @@ export const adoptionRels = (slug: string, assetDir: string) => ({
 // hold in one place: a discarded version never becomes accepted or HEAD, HEAD is always an accepted version, and a
 // request is settled once.
 export const isLive = (v: Version | undefined): v is Version => v !== undefined && v.status !== 'discarded';
+// What nextVersionId makes: three digits, more from the 1000th version on (#62). Everything that checks the form of a
+// version id uses these.
+export const VERSION_ID_PATTERN = 'v\\d{3,}';
+export const VERSION_ID = new RegExp(`^${VERSION_ID_PATTERN}$`);
 export const nextVersionId = (state: DirectorState) => `v${String(state.versions.length + 1).padStart(3, '0')}`;
 export const nextRequestId = (state: DirectorState) => `a${String(state.adoptionRequests.length + 1).padStart(3, '0')}`;
 /** Accepting a version also makes it HEAD. */

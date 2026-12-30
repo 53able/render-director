@@ -97,6 +97,7 @@ await check('#43 /runs/ serves only files whose record has a hash', async () => 
   const v = { id: 'v001', renders: { draft: { profile: 'draft', sha256: 'p' }, previs: { profile: 'previs', sha256: 'q', idsSha256: 'r' } }, pagePreviews: { final: { source: 'draft', sha256: 's' } } } as unknown as Version;
   const get = (id: string) => (id === 'v001' ? v : undefined);
   assert.deepEqual(recordedHashes(get, '/runs/v001/draft.png'), ['p']);
+  assert.deepEqual(recordedHashes((id) => (id === 'v1000' ? get('v001') : undefined), '/runs/v1000/page-draft.png'), ['s'], 'a four-digit version (#62)');
   assert.equal(recordedHashes(get, '/runs/v001/draft.ids.bin'), null, 'ids.bin of a render recorded before #26');
   assert.deepEqual(recordedHashes(get, '/runs/v001/previs.ids.bin'), ['r']);
   assert.deepEqual(recordedHashes(get, '/runs/v001/page-draft.png'), ['s']);
